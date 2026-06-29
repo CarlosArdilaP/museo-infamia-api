@@ -1,0 +1,63 @@
+name: Deploy API
+
+on:
+  push:
+    branches: [development, production]
+
+env:
+  GCP_PROJECT: museo-infamia-vzla
+  REGION: us-central1
+  IMAGE_BASE: us-central1-docker.pkg.dev/museo-infamia-vzla/museo-repo/api
+
+jobs:
+  deploy:
+    name: Build Docker & Deploy → Cloud Run (${{ github.ref_name }})
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name }}
+
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Definir nombre del servicio según rama
+        run: |
+          if [ "${{ github.ref_name }}" = "production" ]; then
+            echo "SERVICE=museo-infamia-api" >> $GITHUB_ENV
+            echo "CORS_ORIGINS=https://museo-infamia-vzla.web.app,https://museo-infamia-vzla.firebaseapp.com" >> $GITHUB_ENV
+          else
+            echo "SERVICE=museo-infamia-api-dev" >> $GITHUB_ENV
+            echo "CORS_ORIGINS=https://museo-infamia-vzla--development.web.app,http://localhost:3000" >> $GITHUB_ENV
+          fi
+
+      - name: Autenticar en Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configurar Docker para Artifact Registry
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+
+      - name: Build y Push imagen Docker
+        run: |
+          docker build \
+            --tag ${{ env.IMAGE_BASE }}:${{ github.sha }} \
+            --tag ${{ env.IMAGE_BASE }}:${{ github.ref_name }}-latest \
+            .
+          docker push ${{ env.IMAGE_BASE }}:${{ github.sha }}
+          docker push ${{ env.IMAGE_BASE }}:${{ github.ref_name }}-latest
+
+      - name: Deploy a Cloud Run
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE }}
+          region: ${{ env.REGION }}
+          image: ${{ env.IMAGE_BASE }}:${{ github.sha }}
+          env_vars: |
+            GCP_PROJECT_ID=${{ env.GCP_PROJECT }}
+            STORAGE_BUCKET=museo-infamia-vzla.firebasestorage.app
+            CORS_ORIGINS=${{ env.CORS_ORIGINS }}
+          flags: --allow-unauthenticated --min-instances=0 --max-instances=10 --memory=512Mi
